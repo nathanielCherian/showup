@@ -1,0 +1,18 @@
+services:
+  showup:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Contact address sent to push services (Apple/Google/Mozilla). Use a real mailbox you own.
+      VAPID_SUBJECT: "mailto:admin@example.com"
+      # Optional Google sign-in. Set both in a .env file next to this one to turn it on.
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+    volumes:
+      - showup-data:/data
+
+volumes:
+  showup-data:
