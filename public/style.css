@@ -87,6 +87,11 @@ details summary { font-weight: 700; padding: 8px 0; cursor: pointer; } details .
 .logo i { width: 24px; height: 24px; border-radius: 50%; background: #F4F1EA; } .logo i + i { background: var(--accent); margin-left: -10px; }
 @media (prefers-color-scheme: dark) { .logo { background: #1F5F4A; } }
 .lede { font-size: 18px; color: var(--muted); text-wrap: pretty; }
+.invite { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; border-radius: var(--radius); background: var(--accent); color: var(--on-accent); }
+.invite b { font: 800 17px var(--display); } .invite span { font-size: 14px; }
+.pick { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 18px; border-radius: var(--radius); border: 1.5px solid var(--line); background: var(--card); box-shadow: var(--shadow); }
+.pick b { font: 800 19px var(--display); color: var(--primary); } .pick span { color: var(--muted); font-size: 15px; }
+.pick:active { transform: scale(.99); }
 .steps { display: flex; gap: 6px; } .steps i { height: 5px; flex: 1; border-radius: 9px; background: var(--line); } .steps i.on { background: var(--primary); }
 .daypick { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
 .daypick button { aspect-ratio: 1; border-radius: 14px; border: 1.5px solid var(--line); background: var(--card); font: 800 20px var(--display); }

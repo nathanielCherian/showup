@@ -1,5 +1,6 @@
 import express from 'express';
 import webpush from 'web-push';
+import { WebSocketServer } from 'ws';
 import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -204,8 +205,10 @@ app.disable('x-powered-by');
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
+  const host = /^[a-z0-9.:\-\[\]]+$/i.test(req.headers.host || '') ? req.headers.host : '';
+  const wsSrc = host ? ` ${req.secure ? 'wss' : 'ws'}://${host}` : ''; // older Safari does not match wss: under 'self'
   res.setHeader('Content-Security-Policy',
-    "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'");
+    `default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'${wsSrc}; frame-ancestors 'none'`);
   next();
 });
 app.use(express.json({ limit: '50kb' }));
@@ -218,6 +221,30 @@ app.use('/api', (req, res, next) => {
     if (host !== req.headers.host) return res.status(403).json({ error: 'Cross-origin request blocked' });
   }
   res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
+// ---------- live updates ----------
+// Each open app holds a WebSocket. It carries no data: after any change the server tells the affected
+// team's sockets to refresh, and they fetch /api/state as usual.
+const sockets = new Map(); // user id -> Set of sockets
+function live(userIds, exceptClient) {
+  for (const uid of new Set(userIds)) {
+    for (const ws of sockets.get(uid) || []) if (ws.readyState === 1 && !(exceptClient && ws.client === exceptClient)) ws.send('{"type":"refresh"}');
+  }
+}
+// After a successful change, refresh everyone in the team the caller was in and the team they are in now.
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET') return next();
+  res.on('finish', () => {
+    if (res.statusCode >= 400 || !req.me?.id) return;
+    try {
+      const ids = new Set([req.me.id]);
+      const nowTeam = get('SELECT team_id FROM users WHERE id = ?', req.me.id)?.team_id;
+      for (const t of new Set([req.me.team_id, nowTeam])) if (t) for (const m of all('SELECT id FROM users WHERE team_id = ?', t)) ids.add(m.id);
+      live(ids, String(req.headers['x-client'] || '').slice(0, 40));
+    } catch (e) { console.error('live update failed:', e); }
+  });
   next();
 });
 
@@ -578,4 +605,28 @@ setInterval(() => {
   } catch (e) { console.error('reminder loop', e); }
 }, 60e3).unref();
 
-app.listen(PORT, () => console.log(`Showup listening on http://localhost:${PORT} (data: ${DATA_DIR})`));
+const server = app.listen(PORT, () => console.log(`Showup listening on http://localhost:${PORT} (data: ${DATA_DIR})`));
+
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 });
+server.on('upgrade', (req, socket, head) => {
+  const refuse = (line) => { socket.write(`HTTP/1.1 ${line}\r\nConnection: close\r\n\r\n`); socket.destroy(); };
+  let url; try { url = new URL(req.url, 'http://x'); } catch { return refuse('400 Bad Request'); }
+  if (url.pathname !== '/ws') return refuse('404 Not Found');
+  let originHost = ''; try { originHost = new URL(req.headers.origin).host; } catch {}
+  if (originHost !== req.headers.host) return refuse('403 Forbidden');
+  const token = cookieToken(req);
+  const me = token && get('SELECT user_id FROM sessions WHERE token = ?', token);
+  if (!me) return refuse('401 Unauthorized');
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    ws.client = (url.searchParams.get('c') || '').slice(0, 40);
+    ws.alive = true;
+    let set = sockets.get(me.user_id); if (!set) sockets.set(me.user_id, (set = new Set()));
+    if (set.size >= 10) return ws.close(1013);
+    set.add(ws);
+    ws.on('pong', () => { ws.alive = true; });
+    ws.on('error', () => {});
+    ws.on('close', () => { set.delete(ws); if (!set.size && sockets.get(me.user_id) === set) sockets.delete(me.user_id); });
+  });
+});
+// Drop dead connections, and keep live ones open through proxies that close idle sockets.
+setInterval(() => { for (const ws of wss.clients) { if (!ws.alive) { ws.terminate(); continue; } ws.alive = false; ws.ping(); } }, 30e3).unref();

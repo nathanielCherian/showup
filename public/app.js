@@ -9,16 +9,17 @@ const WAGERS = ['Buys dinner', 'Makes the coffee for a week', 'Does the dishes f
 const NUDGES = ['Time to show up!', 'I went. Your turn.', 'No excuses today 👀', 'Still counting on you this week.'];
 
 let S = null; // server state
-const ui = { tab: 'home', sheet: null, auth: 'signup', setup: { step: 0, goal: 4, wager: WAGERS[0] }, month: null, hist: null, weeks: null, pushOn: false };
+const ui = { tab: 'home', sheet: null, auth: 'signup', setup: { step: 0, mode: null, goal: 4, wager: WAGERS[0] }, month: null, hist: null, weeks: null, pushOn: false };
 let installEvt = null, stream = null;
 
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+const clientId = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 // ---------- utilities ----------
 async function api(method, url, body, isJpeg) {
-  const opt = { method, headers: {}, credentials: 'same-origin' };
+  const opt = { method, headers: { 'X-Client': clientId }, credentials: 'same-origin' };
   if (isJpeg) { opt.body = body; opt.headers['Content-Type'] = 'image/jpeg'; }
   else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
   let r;
@@ -30,7 +31,7 @@ async function api(method, url, body, isJpeg) {
   }
   return j;
 }
-const setState = (s) => { if (s && s.me) S = s; render(); };
+const setState = (s) => { if (s && s.me) S = s; render(); connectLive(); };
 let toastTimer;
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('on');
@@ -86,6 +87,7 @@ async function fileToJpeg(file, max, square) {
 // ---------- views ----------
 function render() {
   const app = $('#app');
+  if (!S && sock) sock.close();
   if (!S) app.innerHTML = viewAuth();
   else if (!S.me.onboarded) app.innerHTML = viewSetup();
   else app.innerHTML = `<main class="page">${{ home: viewHome, history: viewHistory, stakes: viewStakes, us: viewUs }[ui.tab]()}</main>${tabbar()}`;
@@ -96,6 +98,7 @@ function viewAuth() {
   return `<main class="auth">
     <div class="brand"><span class="logo"><i></i><i></i></span><h1>Showup</h1></div>
     <p class="lede">Pick how many days you'll train each week. Snap proof when you do. Your partner sees it — and if you bail, you pay up.</p>
+    ${localStorage.pendingJoin ? `<div class="invite"><b>You've been invited to a team</b><span>${up ? 'Create an account' : 'Sign in'} and you'll join team <strong>${esc(localStorage.pendingJoin)}</strong> in the next step.</span></div>` : ''}
     <form data-form="auth" class="card stack">
       ${up ? `<label>First name<input name="name" autocomplete="given-name" maxlength="40" required></label>` : ''}
       <label>Email<input name="email" type="email" autocomplete="email" inputmode="email" required></label>
@@ -109,27 +112,46 @@ function viewAuth() {
 }
 
 function viewSetup() {
-  const s = ui.setup, dots = `<div class="steps">${[0, 1, 2].map((i) => `<i class="${i <= s.step ? 'on' : ''}"></i>`).join('')}</div>`;
+  const s = ui.setup, joined = S.team.members.length > 1;
+  if (joined) { s.mode = 'join'; if (s.step < 2) s.step = 2; } // already in someone's team (e.g. after a reload)
+  if (s.step === 0 && !s.mode && localStorage.pendingJoin) { s.mode = 'join'; s.step = 1; } // arrived by invite link
+  const dots = `<div class="steps">${[0, 1, 2, 3, 4].map((i) => `<i class="${i <= s.step ? 'on' : ''}"></i>`).join('')}</div>`;
+  const back = `<button class="btn ghost" data-act="setup-back">Back</button>`;
   if (s.step === 0) return `<main class="setup">${dots}
-    <h2>Hi ${esc(S.me.name)}. How many days a week will you train?</h2>
+    <h2>Hi ${esc(S.me.name)}. Are you starting a team or joining one?</h2>
+    <p class="muted">A team is you plus a partner or up to ${S.team.max - 1} friends who keep each other honest.</p>
+    <button class="pick" data-act="setup-mode" data-mode="create"><b>Create a new team</b><span>Start one and invite your people with a code.</span></button>
+    <button class="pick" data-act="setup-mode" data-mode="join"><b>Join an existing team</b><span>Someone gave you a team code or invite link.</span></button></main>`;
+  if (s.step === 1 && s.mode === 'join') return `<main class="setup">${dots}
+    <h2>${localStorage.pendingJoin ? `You've been invited, ${esc(S.me.name)}.` : 'Enter the team code'}</h2>
+    <p class="muted">${localStorage.pendingJoin ? 'The code from your invite link is filled in. Tap Join team to get started.' : `Ask a teammate for it — they'll find it under the <b>Us</b> tab. It looks like ABC-DEF.`}</p>
+    <form data-form="join" class="card stack"><label>Team code<input name="code" placeholder="ABC-DEF" autocapitalize="characters" autocomplete="off" maxlength="9" value="${esc(localStorage.pendingJoin || '')}" required></label>
+      <button class="btn primary">Join team</button></form>
+    ${back}</main>`;
+  if (s.step === 1) return `<main class="setup">${dots}
+    <h2>Name your team</h2>
+    <p class="muted">You can change it later, or skip it for now. You'll get a code to invite people at the end.</p>
+    <form data-form="setup-team" class="card stack"><label>Team name (optional)<input name="name" maxlength="40" placeholder="e.g. Sunrise Crew" value="${esc(S.team.name)}"></label>
+      <button class="btn primary">Create team</button></form>
+    ${back}</main>`;
+  if (s.step === 2) return `<main class="setup">${dots}
+    <h2>${joined ? `You're in${S.team.name ? ` ${esc(S.team.name)}` : ''} with ${esc(S.team.members.filter((m) => m.id !== S.me.id).map((m) => m.name).join(', '))}. ` : ''}How many days a week will you train?</h2>
     <p class="muted">Be honest — a goal you actually hit beats a heroic one you don't.</p>
     <div class="daypick">${[1, 2, 3, 4, 5, 6, 7].map((n) => `<button class="${n === s.goal ? 'on' : ''}" data-act="setup-goal" data-n="${n}">${n}</button>`).join('')}</div>
     <p class="big-note"><b>${s.goal}</b> day${s.goal > 1 ? 's' : ''} every week, Monday to Sunday.</p>
-    <button class="btn primary" data-act="setup-next">Continue</button></main>`;
-  if (s.step === 1) return `<main class="setup">${dots}
+    <div class="row">${joined ? '' : back}<button class="btn primary grow" data-act="setup-next">Continue</button></div></main>`;
+  if (s.step === 3) return `<main class="setup">${dots}
     <h2>What's on the line if you miss?</h2>
     <p class="muted">Light stakes keep it fun. Miss your weekly goal and you owe your teammates this.</p>
     <div class="chips col">${WAGERS.map((w) => `<button class="chip${w === s.wager ? ' on' : ''}" data-act="setup-wager" data-w="${esc(w)}">${esc(w)}</button>`).join('')}</div>
     <label>Or write your own<input id="wager-own" maxlength="80" placeholder="e.g. Washes the car" value="${WAGERS.includes(s.wager) ? '' : esc(s.wager)}"></label>
-    <div class="row"><button class="btn ghost" data-act="setup-back">Back</button><button class="btn primary grow" data-act="setup-next">Continue</button></div></main>`;
+    <div class="row">${back}<button class="btn primary grow" data-act="setup-next">Continue</button></div></main>`;
   return `<main class="setup">${dots}
-    <h2>Now bring your people.</h2>
-    <p class="muted">Share your code with a partner or up to ${S.team.max - 1} friends — or enter theirs to join them.</p>
-    <div class="card center"><div class="eyebrow">Your team code</div><div class="code">${esc(S.team.code)}</div>
+    <h2>${joined ? "You're all set." : 'Now invite your people.'}</h2>
+    <p class="muted">${joined ? 'Anyone else who should be in? Share the team code with them.' : `Send this code to a partner or up to ${S.team.max - 1} friends. They pick "Join an existing team" and type it in.`}</p>
+    <div class="card center"><div class="eyebrow">${S.team.name ? esc(S.team.name) + ' · team code' : 'Your team code'}</div><div class="code">${esc(S.team.code)}</div>
       <button class="btn" data-act="share">Share invite</button></div>
-    <form data-form="join" class="card stack"><label>Have a code?<input name="code" placeholder="ABC-DEF" autocapitalize="characters" autocomplete="off" maxlength="9" value="${esc(localStorage.pendingJoin || '')}"></label>
-      <button class="btn">Join their team</button></form>
-    <div class="row"><button class="btn ghost" data-act="setup-back">Back</button><button class="btn primary grow" data-act="setup-done">Start showing up</button></div></main>`;
+    <div class="row">${back}<button class="btn primary grow" data-act="setup-done">Start showing up</button></div></main>`;
 }
 
 function tabbar() {
@@ -422,11 +444,12 @@ const acts = {
   sheet: (el) => openSheet({ type: el.dataset.sheet, to: Number(el.dataset.to) || undefined }),
   'setup-goal': (el) => { ui.setup.goal = Number(el.dataset.n); render(); },
   'setup-wager': (el) => { ui.setup.wager = el.dataset.w; render(); },
-  'setup-back': () => { ui.setup.step--; render(); },
+  'setup-back': () => { const s = ui.setup; s.step--; if (s.step === 0) { s.mode = null; delete localStorage.pendingJoin; } render(); },
+  'setup-mode': (el) => { ui.setup.mode = el.dataset.mode; ui.setup.step = 1; render(); },
   'setup-next': async () => {
     const s = ui.setup;
-    if (s.step === 1) { const own = $('#wager-own').value.trim(); if (own) s.wager = own; }
-    setState(await api('PATCH', '/api/me', s.step === 0 ? { goal_days: s.goal } : { wager: s.wager }));
+    if (s.step === 3) { const own = $('#wager-own').value.trim(); if (own) s.wager = own; }
+    setState(await api('PATCH', '/api/me', s.step === 2 ? { goal_days: s.goal } : { wager: s.wager }));
     s.step++; render();
   },
   'setup-done': async () => { delete localStorage.pendingJoin; setState(await api('PATCH', '/api/me', { onboarded: true })); },
@@ -454,12 +477,21 @@ const acts = {
   leave: async () => { closeSheet(); setState(await api('POST', '/api/team/leave')); ui.hist = null; },
   'push-toggle': async () => { if (ui.pushOn) { await disablePush(); toast('Notifications off'); } else { await enablePush(); toast('Notifications on'); } render(); },
   install: async () => { if (installEvt) { installEvt.prompt(); installEvt = null; } else openSheet({ type: 'install' }); },
-  logout: async () => { await disablePush().catch(() => {}); await api('POST', '/api/logout'); S = null; ui.tab = 'home'; render(); },
+  logout: async () => { await disablePush().catch(() => {}); await api('POST', '/api/logout'); S = null; ui.setup.step = 0; ui.setup.mode = null; ui.tab = 'home'; render(); },
 };
 
 const forms = {
   auth: async (f) => setState(await api('POST', ui.auth === 'signup' ? '/api/signup' : '/api/login', { ...f, tz })),
-  join: async (f) => { setState(await api('POST', '/api/team/join', { code: f.code })); delete localStorage.pendingJoin; closeSheet(); ui.hist = null; toast('You joined the team'); },
+  join: async (f) => {
+    const st = await api('POST', '/api/team/join', { code: f.code });
+    if (!st.me.onboarded) { ui.setup.mode = 'join'; ui.setup.step = 2; }
+    setState(st); delete localStorage.pendingJoin; closeSheet(); ui.hist = null; toast('You joined the team');
+  },
+  'setup-team': async (f) => {
+    const name = f.name.trim();
+    if (name !== S.team.name) S = await api('PATCH', '/api/team', { name });
+    ui.setup.step = 2; render();
+  },
   log: async (f) => {
     const blob = ui.sheet.blob;
     const s = await api('POST', '/api/workouts?caption=' + encodeURIComponent(f.caption || ''), blob, true);
@@ -479,7 +511,7 @@ const forms = {
   },
   profile: async (f) => { setState(await api('PATCH', '/api/me', { name: f.name })); toast('Saved'); },
   password: async (f) => { setState(await api('PATCH', '/api/me', f)); closeSheet(); toast('Password updated'); },
-  delete: async (f) => { await api('DELETE', '/api/me', f); closeSheet(); S = null; render(); toast('Account deleted'); },
+  delete: async (f) => { await api('DELETE', '/api/me', f); closeSheet(); S = null; ui.setup.step = 0; ui.setup.mode = null; render(); toast('Account deleted'); },
 };
 
 const changes = {
@@ -508,12 +540,31 @@ document.addEventListener('change', (ev) => {
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && ui.sheet) closeSheet(); });
 
 // ---------- boot ----------
+const typing = (root) => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !!a.closest(root); };
 async function refresh() {
-  if (!S || document.hidden || busy) return;
+  if (!S || document.hidden || busy || typing('#app')) return;
   try { const s = await api('GET', '/api/state'); if (!ui.sheet || ui.sheet.type !== 'camera') setState(s); } catch {}
 }
+
+// Live updates: the server sends "refresh" over a WebSocket whenever something in the team changes.
+let sock = null, sockRetry = 0, sockTimer = null;
+function connectLive() {
+  clearTimeout(sockTimer);
+  if (!S || document.hidden || (sock && sock.readyState <= 1)) return;
+  const ws = sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?c=${clientId}`);
+  ws.onopen = () => { if (sockRetry) refresh(); sockRetry = 0; };
+  ws.onmessage = async () => {
+    await refresh();
+    if (ui.sheet?.type === 'workout' && !typing('#sheet')) refreshWorkoutSheet(ui.sheet.item.id);
+  };
+  ws.onclose = () => {
+    if (sock === ws) sock = null;
+    sockRetry = Math.min(sockRetry + 1, 6);
+    sockTimer = setTimeout(connectLive, 1000 * 2 ** sockRetry); // 2 s … 64 s; the 60 s poll below still runs meanwhile
+  };
+}
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
-document.addEventListener('visibilitychange', refresh);
+document.addEventListener('visibilitychange', () => { refresh(); connectLive(); });
 setInterval(refresh, 60000);
 
 (async function boot() {
@@ -535,6 +586,7 @@ setInterval(refresh, 60000);
   if (authErr) toast({ cancelled: 'Google sign-in was cancelled', unverified: 'That Google account has no verified email', off: 'Google sign-in is not set up on this server' }[authErr] || 'Google sign-in did not work. Please try again.');
   if (linked && S) toast('Google sign-in connected. Your old password was removed — set a new one under Profile & account if you want one.');
   if (S) {
+    connectLive();
     pushStatus();
     if (S.me.onboarded && localStorage.pendingJoin && localStorage.pendingJoin !== S.team.code) openSheet({ type: 'join' });
   }
