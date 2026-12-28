@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS week_results (
   goal INTEGER NOT NULL, done INTEGER NOT NULL, hit INTEGER NOT NULL, wager TEXT NOT NULL DEFAULT '',
   settled INTEGER NOT NULL DEFAULT 0, UNIQUE (user_id, week_start)
 );
+CREATE TABLE IF NOT EXISTS promise_votes (workout_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (workout_id, user_id));
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, user_id INTEGER NOT NULL, sub TEXT NOT NULL);
 `);
 // Accounts created through Google have an empty `pass` until the person sets a password.
@@ -161,10 +162,12 @@ function hydrate(rows) {
   const reacts = all(`SELECT workout_id, user_id, emoji FROM reactions WHERE workout_id IN (${ids})`);
   const comms = all(`SELECT c.id, c.workout_id, c.user_id, c.text, c.created_at, u.name FROM comments c
     LEFT JOIN users u ON u.id = c.user_id WHERE c.workout_id IN (${ids}) ORDER BY c.id`);
+  const votes = all(`SELECT workout_id, user_id FROM promise_votes WHERE workout_id IN (${ids})`);
   return rows.map((r) => {
     const reactions = {};
     for (const x of reacts) if (x.workout_id === r.id) (reactions[x.emoji] ||= []).push(x.user_id);
     return { ...r, name: r.name || 'Former member', reactions,
+      ...(r.status === 'pending' ? { approvals: votes.filter((v) => v.workout_id === r.id).map((v) => v.user_id) } : {}),
       comments: comms.filter((c) => c.workout_id === r.id).map(({ workout_id, ...c }) => ({ ...c, name: c.name || 'Former member' })) };
   });
 }
@@ -391,12 +394,13 @@ app.delete('/api/me', auth, (req, res) => {
   for (const w of all('SELECT id, photo FROM workouts WHERE user_id = ?', me.id)) {
     removeMedia(w.photo);
     run('DELETE FROM reactions WHERE workout_id = ?', w.id); run('DELETE FROM comments WHERE workout_id = ?', w.id);
+    run('DELETE FROM promise_votes WHERE workout_id = ?', w.id);
   }
   removeMedia(me.avatar);
-  for (const t of ['workouts', 'reactions', 'comments', 'week_results', 'push_subs', 'sessions']) run(`DELETE FROM ${t} WHERE user_id = ?`, me.id);
+  for (const t of ['workouts', 'reactions', 'comments', 'promise_votes', 'week_results', 'push_subs', 'sessions']) run(`DELETE FROM ${t} WHERE user_id = ?`, me.id);
   run('DELETE FROM nudges WHERE from_id = ? OR to_id = ?', me.id, me.id);
   run('DELETE FROM users WHERE id = ?', me.id);
-  dropTeamIfEmpty(me.team_id);
+  if (!dropTeamIfEmpty(me.team_id)) resolveTeamPromises(me.team_id);
   res.setHeader('Set-Cookie', 'sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
   res.json({ ok: true });
 });
@@ -429,6 +433,8 @@ app.post('/api/team/leave', auth, (req, res) => {
   const me = req.me;
   if (members(me.team_id).length === 1) return fail(res, 'You are the only one here');
   run('UPDATE users SET team_id = ?, joined_day = ? WHERE id = ?', newTeam(), localDay(me.tz), me.id);
+  run('DELETE FROM promise_votes WHERE user_id = ?', me.id);
+  resolveTeamPromises(me.team_id);
   sendState(req, res);
 });
 app.patch('/api/team', auth, (req, res) => {
@@ -472,6 +478,7 @@ app.delete('/api/workouts/:id', auth, (req, res) => {
   if (!w || w.user_id !== req.me.id) return fail(res, 'Not found', 404);
   removeMedia(w.photo);
   run('DELETE FROM reactions WHERE workout_id = ?', w.id); run('DELETE FROM comments WHERE workout_id = ?', w.id);
+  run('DELETE FROM promise_votes WHERE workout_id = ?', w.id);
   run('DELETE FROM workouts WHERE id = ?', w.id);
   recomputeWeek(w.user_id, w.day);
   sendState(req, res);
@@ -513,12 +520,39 @@ app.post('/api/promises/:id/decide', auth, (req, res) => {
   const w = myWorkout(req);
   if (!w || w.status !== 'pending') return fail(res, 'Not found', 404);
   if (w.user_id === req.me.id) return fail(res, 'A teammate has to decide this one', 403);
-  const ok = !!req.body?.approve;
-  run('UPDATE workouts SET status = ?, decided_by = ? WHERE id = ?', ok ? 'approved' : 'denied', req.me.id, w.id);
-  if (ok) recomputeWeek(w.user_id, w.day);
-  notify([w.user_id], { title: ok ? 'Promise accepted' : 'Promise declined', body: `${req.me.name} ${ok ? 'says it counts' : "says it doesn't count"}`, url: '/' });
+  if (!req.body?.approve) { // one "no" is enough
+    run(`UPDATE workouts SET status = 'denied', decided_by = ? WHERE id = ?`, req.me.id, w.id);
+    run('DELETE FROM promise_votes WHERE workout_id = ?', w.id);
+    notify([w.user_id], { title: 'Promise declined', body: `${req.me.name} says it doesn't count`, url: '/' });
+  } else {
+    run('INSERT OR IGNORE INTO promise_votes (workout_id, user_id) VALUES (?,?)', w.id, req.me.id);
+    if (!resolvePromise(w, req.me.id)) {
+      const left = promiseWaiting(w).length;
+      notify([w.user_id], { title: `${req.me.name} says it counts`, body: `Waiting on ${left} more teammate${left > 1 ? 's' : ''}`, url: '/' });
+    }
+  }
   sendState(req, res);
 });
+
+// A promise counts only once every other current member of the team has agreed.
+function promiseWaiting(w) {
+  const voted = new Set(all('SELECT user_id FROM promise_votes WHERE workout_id = ?', w.id).map((v) => v.user_id));
+  return members(w.team_id).filter((m) => m.id !== w.user_id && !voted.has(m.id));
+}
+function resolvePromise(w, by = null) {
+  if (members(w.team_id).filter((m) => m.id !== w.user_id).length === 0 || promiseWaiting(w).length) return false;
+  run(`UPDATE workouts SET status = 'approved', decided_by = ? WHERE id = ?`, by, w.id);
+  run('DELETE FROM promise_votes WHERE workout_id = ?', w.id);
+  recomputeWeek(w.user_id, w.day);
+  notify([w.user_id], { title: 'Promise accepted', body: 'Everyone agreed — it counts', url: '/' });
+  return true;
+}
+// When someone leaves, promises that were only waiting on them can now go through.
+function resolveTeamPromises(teamId) {
+  for (const w of all(`SELECT * FROM workouts WHERE team_id = ? AND status = 'pending'`, teamId)) {
+    if (get('SELECT 1 FROM promise_votes WHERE workout_id = ?', w.id)) resolvePromise(w);
+  }
+}
 
 // --- nudges ---
 app.post('/api/nudges', auth, (req, res) => {

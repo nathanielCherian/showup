@@ -196,10 +196,14 @@ function feedCard(w) {
   const mine = w.user_id === S.me.id;
   const head = `<div class="feed-head">${avatar(w, 34)}<div class="grow"><b>${esc(w.name)}</b><div class="muted small">${fmtDay(w.day)} · ${ago(w.created_at)}</div></div></div>`;
   if (w.status !== 'logged') {
-    const label = { pending: 'Promise — waiting for a verdict', approved: 'Promise accepted — it counts', denied: 'Promise declined' }[w.status];
+    const label = { pending: 'Promise — everyone has to agree', approved: 'Promise accepted — it counts', denied: 'Promise declined' }[w.status];
+    const voters = S.team.members.filter((m) => m.id !== w.user_id), agreed = w.approvals || [];
+    const waiting = voters.filter((m) => !agreed.includes(m.id)), iAgreed = agreed.includes(S.me.id);
+    const tally = w.status !== 'pending' || !voters.length ? '' : `<p class="muted small">${agreed.length ? `${voters.length - waiting.length} of ${voters.length} agreed. ` : ''}Waiting on ${esc(waiting.map((m) => (m.id === S.me.id ? 'you' : m.name)).join(', '))}.</p>`;
     return `<article class="card feed promise ${w.status}">${head}
-      <div class="promise-body"><div class="eyebrow">${label}</div><p>“${esc(w.caption)}”</p></div>
+      <div class="promise-body"><div class="eyebrow">${label}</div><p>“${esc(w.caption)}”</p>${tally}</div>
       ${w.status === 'pending' ? (mine ? `<button class="link danger" data-act="del-workout" data-id="${w.id}">Withdraw</button>`
+        : iAgreed ? `<p class="muted small">You said it counts.</p>`
         : `<div class="row"><button class="btn primary grow" data-act="decide" data-id="${w.id}" data-ok="1">It counts</button><button class="btn grow" data-act="decide" data-id="${w.id}" data-ok="0">Nope</button></div>`) : ''}
     </article>`;
   }
@@ -336,7 +340,7 @@ const sheets = {
     <div class="chips col">${NUDGES.map((n) => `<button class="chip" data-act="send-nudge" data-to="${m.id}" data-msg="${esc(n)}">${esc(n)}</button>`).join('')}</div>
     <form data-form="nudge" data-to="${m.id}" class="row"><input name="message" maxlength="120" placeholder="Or write your own" class="grow" autocomplete="off" required><button class="btn primary">Send</button></form>`; },
 
-  promise: () => `<h2>Send a promise</h2><p class="muted">Worked out but forgot the photo? Tell your team what you did. One of them decides if it counts.</p>
+  promise: () => `<h2>Send a promise</h2><p class="muted">Worked out but forgot the photo? Tell your team what you did. Everyone on your team has to agree before it counts.</p>
     <form data-form="promise" class="stack"><label>Which day?<input name="day" type="date" value="${S.today}" min="${addDays(S.week_start, -7)}" max="${S.today}" required></label>
       <label>What did you do?<input name="note" maxlength="200" placeholder="45 min run, phone died" autocomplete="off" required></label>
       <button class="btn primary">Send promise</button></form>`,

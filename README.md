@@ -18,7 +18,7 @@ partner-accountability genre (weekly goals, photo proof, wagers, nudges).
 | Wagers | Each person sets what they owe if they miss the week. Missed weeks land on "the tab" until a teammate marks them paid. |
 | Streaks and treats | Team streak counts weeks in a row where everyone hit their goal. Set a shared reward for reaching N weeks. |
 | Nudges | Poke a teammate who has not logged today (in-app banner plus push notification). |
-| Promises | Forgot the photo? Send a promise; a teammate decides whether it counts. |
+| Promises | Forgot the photo? Send a promise; it counts once every teammate agrees. |
 | Reminders | Choose training days and a time; get a push if you have not logged by then. |
 | History | Month calendar of everyone's workouts and weekly recaps. |
 | Account | Change name, photo, password; delete account and all its data. |
