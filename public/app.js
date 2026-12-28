@@ -13,6 +13,14 @@ const ui = { tab: 'home', sheet: null, auth: 'signup', setup: { step: 0, mode: n
 let installEvt = null, stream = null;
 
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isMobile = () => isIOS || /android/i.test(navigator.userAgent);
+// Shown in a browser tab only: nudges people to install. "Not now" hides it for two weeks.
+function installBanner(signedIn) {
+  if (isStandalone() || !(isMobile() || installEvt) || Date.now() - Number(localStorage.installHide || 0) < 14 * 864e5) return '';
+  return `<section class="install-box"><div><b>Get Showup as an app</b>
+    <span>${signedIn ? 'Add it to your Home Screen for one-tap logging and workout reminders.' : `Add it to your Home Screen${isIOS ? ' first, then sign in there' : ''} — it opens full screen and can send reminders.`}</span></div>
+    <div class="row"><button class="btn small" data-act="install">Add to Home Screen</button><button class="link small" data-act="install-hide">Not now</button></div></section>`;
+}
 const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const clientId = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -98,6 +106,7 @@ function viewAuth() {
   return `<main class="auth">
     <div class="brand"><span class="logo"><i></i><i></i></span><h1>Showup</h1></div>
     <p class="lede">Pick how many days you'll train each week. Snap proof when you do. Your partner sees it — and if you bail, you pay up.</p>
+    ${installBanner(false)}
     ${localStorage.pendingJoin ? `<div class="invite"><b>You've been invited to a team</b><span>${up ? 'Create an account' : 'Sign in'} and you'll join team <strong>${esc(localStorage.pendingJoin)}</strong> in the next step.</span></div>` : ''}
     <form data-form="auth" class="card stack">
       ${up ? `<label>First name<input name="name" autocomplete="given-name" maxlength="40" required></label>` : ''}
@@ -172,6 +181,7 @@ function viewHome() {
   return `
   <header class="top"><div><div class="eyebrow">Week of ${fmtDay(S.week_start, { day: 'numeric', month: 'short' })}</div><h1>${esc(S.team.name || 'This week')}</h1></div>
     <span class="streak" title="Weeks in a row everyone hit their goal">${S.team.streak} wk streak</span></header>
+  ${installBanner(true)}
   ${S.nudges.length ? `<section class="nudge-box">${S.nudges.map((n) => `<p><b>${esc(n.name || 'Someone')}</b> nudged you: “${esc(n.message)}”</p>`).join('')}
     <button class="btn small" data-act="nudges-seen">Got it</button></section>` : ''}
   <section class="card hero">
@@ -481,6 +491,7 @@ const acts = {
   leave: async () => { closeSheet(); setState(await api('POST', '/api/team/leave')); ui.hist = null; },
   'push-toggle': async () => { if (ui.pushOn) { await disablePush(); toast('Notifications off'); } else { await enablePush(); toast('Notifications on'); } render(); },
   install: async () => { if (installEvt) { installEvt.prompt(); installEvt = null; } else openSheet({ type: 'install' }); },
+  'install-hide': () => { localStorage.installHide = Date.now(); render(); },
   logout: async () => { await disablePush().catch(() => {}); await api('POST', '/api/logout'); S = null; ui.setup.step = 0; ui.setup.mode = null; ui.tab = 'home'; render(); },
 };
 
@@ -567,7 +578,8 @@ function connectLive() {
     sockTimer = setTimeout(connectLive, 1000 * 2 ** sockRetry); // 2 s … 64 s; the 60 s poll below still runs meanwhile
   };
 }
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (!typing('#app')) render(); });
+window.addEventListener('appinstalled', () => { installEvt = null; localStorage.installHide = Date.now(); render(); });
 document.addEventListener('visibilitychange', () => { refresh(); connectLive(); });
 setInterval(refresh, 60000);
 

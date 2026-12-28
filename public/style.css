@@ -102,6 +102,9 @@ details summary { font-weight: 700; padding: 8px 0; cursor: pointer; } details .
 
 /* home */
 .streak { background: var(--accent); color: var(--on-accent); font-weight: 800; font-size: 13px; padding: 6px 12px; border-radius: 99px; white-space: nowrap; }
+.install-box { background: var(--primary); color: var(--on-primary); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.install-box > div:first-child { display: flex; flex-direction: column; gap: 2px; } .install-box b { font: 800 17px var(--display); } .install-box span { font-size: 14px; opacity: .9; }
+.install-box .row { align-items: center; } .install-box .btn { background: var(--accent); color: var(--on-accent); border: 0; } .install-box .link { color: var(--on-primary); align-self: auto; }
 .nudge-box { background: var(--accent); color: var(--on-accent); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .nudge-box .btn { background: var(--on-accent); color: var(--accent); border: 0; }
 .hero { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 14px 16px; }
